@@ -9,6 +9,7 @@ import {
   type ViewUpdate
 } from '@codemirror/view'
 import katex from 'katex'
+import { findInlineMath } from './inlineMath'
 import { mathFenceKind } from '@shared/markdown'
 import { createBlockLayer, type BlockLayer } from './blocks/blockState'
 import { createTableWidget } from './blocks/tableWidget'
@@ -107,6 +108,19 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
   const withinLine = (from: number, to: number): boolean => to <= doc.lineAt(from).to
   const inOpaque = (from: number, to: number): boolean =>
     opaque.some((range) => from < range.to && to > range.from)
+  const mathRanges: Array<{ from: number; to: number }> = []
+  if (options.inlineMath) {
+    const first = doc.lineAt(viewport.from).number
+    const last = doc.lineAt(viewport.to).number
+    for (let n = first; n <= last; n++) {
+      const line = doc.line(n)
+      for (const match of findInlineMath(line.text, line.from)) {
+        mathRanges.push({ from: match.from, to: match.to })
+      }
+    }
+  }
+  const overlapsMath = (from: number, to: number): boolean =>
+    mathRanges.some((range) => from < range.to && to > range.from)
 
   const addLineClass = (lineFrom: number, className: string): void => {
     let set = lineClasses.get(lineFrom)
@@ -365,6 +379,12 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
         const first = node.node.firstChild
         const last = node.node.lastChild
         if (
+          name !== 'InlineCode' &&
+          ((first && overlapsMath(first.from, first.to)) || (last && overlapsMath(last.from, last.to)))
+        ) {
+          return false
+        }
+        if (
           first &&
           last &&
           first.name === last.name &&
@@ -460,21 +480,10 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
     if (/^\s*\|/.test(text)) addLineClass(line.from, 'cm-md-table-line')
 
     if (options.inlineMath) {
-      const mathRegexes = [
-        { regex: /(?<![\\$])\$([^$\n]+?)(?<!\\)\$(?!\$)/g, display: false },
-        { regex: /(?<!\\)\\\(([\s\S]*?)\\\)/g, display: false },
-        { regex: /(?<!\\)\\\[([\s\S]*?)\\\]/g, display: true }
-      ]
-      for (const { regex, display } of mathRegexes) {
-        regex.lastIndex = 0
-        let match: RegExpExecArray | null
-        while ((match = regex.exec(text)) !== null) {
-          const from = line.from + match.index
-          const to = from + match[0].length
-          if (inOpaque(from, to)) continue
-          if (!touches(from, to)) {
-            addReplace(from, to, new MathInlineWidget(match[1], from, display))
-          }
+      for (const match of findInlineMath(text, line.from)) {
+        if (inOpaque(match.from, match.to)) continue
+        if (!touches(match.from, match.to)) {
+          addReplace(match.from, match.to, new MathInlineWidget(match.tex, match.from, match.display))
         }
       }
     }

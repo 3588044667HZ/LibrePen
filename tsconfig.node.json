@@ -30,6 +30,7 @@
     "src/renderer/src/editor/pandocMarkdown.ts",
     "src/renderer/src/editor/links.ts",
     "src/renderer/src/editor/dragGuard.ts",
+    "src/renderer/src/editor/inlineMath.ts",
     "tests/**/*.ts"
   ]
 }
