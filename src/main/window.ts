@@ -48,6 +48,24 @@ export function createMainWindow(ctx: AppContext): BrowserWindow {
 
   ctx.window = win
   win.setMenuBarVisibility(false)
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return
+    const key = input.key.toLowerCase()
+    const mod = input.control || input.meta
+    if (key === 'f5') {
+      event.preventDefault()
+      win.webContents.reload()
+    } else if (mod && key === 'r' && !input.shift) {
+      event.preventDefault()
+      win.webContents.reload()
+    } else if (mod && key === 'r' && input.shift) {
+      event.preventDefault()
+      win.webContents.reloadIgnoringCache()
+    } else if (mod && input.shift && key === 'i') {
+      event.preventDefault()
+      win.webContents.toggleDevTools()
+    }
+  })
   win.on('page-title-updated', (event) => event.preventDefault())
 
   const saveBounds = debounce(() => {
