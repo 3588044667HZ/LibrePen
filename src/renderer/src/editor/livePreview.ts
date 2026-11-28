@@ -402,7 +402,12 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
                   : 'cm-md-inline-code'
           if (name === 'InlineCode') opaque.push({ from: node.from, to: node.to })
           addMark(first.to, last.from, className)
-          if (!touches(node.from, node.to)) {
+          const markersTouched = state.selection.ranges.some(
+            (range) =>
+              (range.from < first.to && range.to > first.from) ||
+              (range.from < last.to && range.to > last.from)
+          )
+          if (!markersTouched) {
             addHidden(first.from, first.to)
             addHidden(last.from, last.to)
           }
