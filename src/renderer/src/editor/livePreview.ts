@@ -1,4 +1,4 @@
-import { syntaxTree } from '@codemirror/language'
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import type { EditorState, Range } from '@codemirror/state'
 import {
   Decoration,
@@ -10,6 +10,8 @@ import {
 } from '@codemirror/view'
 import katex from 'katex'
 import { findInlineMath } from './inlineMath'
+import { previewMouseSelection } from './previewSelection'
+import { debugEmphasis, emphasisDebugEnabled, logEmphasisDom } from './debug'
 import { mathFenceKind } from '@shared/markdown'
 import { createBlockLayer, type BlockLayer } from './blocks/blockState'
 import { createTableWidget } from './blocks/tableWidget'
@@ -61,9 +63,14 @@ export function livePreview(options: LivePreviewOptions) {
     atomic: DecorationSet
 
     constructor(view: EditorView) {
+      debugEmphasis('live-preview-ready', {
+        docLength: view.state.doc.length,
+        inlineMath: options.inlineMath
+      })
       const built = buildDecorations(view, options, layer)
       this.decorations = built.decorations
       this.atomic = built.atomic
+      logEmphasisDom(view)
     }
 
     update(update: ViewUpdate): void {
@@ -71,12 +78,14 @@ export function livePreview(options: LivePreviewOptions) {
         const built = buildDecorations(update.view, options, layer)
         this.decorations = built.decorations
         this.atomic = built.atomic
+        logEmphasisDom(update.view)
       }
     }
   }
 
   return [
     layer.extension,
+    previewMouseSelection(),
     ViewPlugin.fromClass(LivePreviewPlugin, {
       decorations: (plugin) => plugin.decorations,
       provide: (plugin) =>
@@ -97,13 +106,27 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
   const excluded: Interval[] = []
   const opaque: Array<{ from: number; to: number }> = []
   const viewport = view.viewport
-  const tree = syntaxTree(state)
+  const tree = ensureSyntaxTree(state, viewport.to, 200) ?? syntaxTree(state)
+  debugEmphasis('syntax-tree', {
+    treeLength: tree.length,
+    docLength: doc.length,
+    viewportFrom: viewport.from,
+    viewportTo: viewport.to
+  })
   const frontMatter = frontMatterRange(state)
   const renderedBlocks = layer.rendered(state)
+  debugEmphasis('rendered-blocks', {
+    frontMatter,
+    blocks: renderedBlocks.slice(0, 20).map((block) => ({
+      kind: block.kind,
+      from: block.from,
+      to: block.to
+    }))
+  })
   const inRenderedBlock = (pos: number): boolean =>
     renderedBlocks.some((block) => pos >= block.from && pos < block.to)
-  const overlapsRenderedBlock = (from: number, to: number): boolean =>
-    renderedBlocks.some((block) => from < block.to && to > block.from)
+  const containedInRenderedBlock = (from: number, to: number): boolean =>
+    renderedBlocks.some((block) => from >= block.from && to <= block.to)
 
   const withinLine = (from: number, to: number): boolean => to <= doc.lineAt(from).to
   const inOpaque = (from: number, to: number): boolean =>
@@ -153,14 +176,15 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
     return true
   }
 
-  const addHidden = (from: number, to: number): void => {
-    if (from >= to) return
-    if (!withinLine(from, to)) return
-    if (covered.some((range) => from < range.to && to > range.from)) return
+  const addHidden = (from: number, to: number): boolean => {
+    if (from >= to) return false
+    if (!withinLine(from, to)) return false
+    if (covered.some((range) => from < range.to && to > range.from)) return false
     const decoration = Decoration.replace({})
     decorations.push(decoration.range(from, to))
     atomics.push(decoration.range(from, to))
     covered.push({ from, to })
+    return true
   }
 
   const touches = (from: number, to: number): boolean =>
@@ -175,8 +199,20 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
     enter: (node) => {
       const name = node.name
       if (name === 'Document') return true
-      if (overlapsRenderedBlock(node.from, node.to)) return false
-      if (frontMatter && node.from < frontMatter.to && node.to > frontMatter.from) return false
+      if (containedInRenderedBlock(node.from, node.to)) {
+        debugEmphasis('skip-rendered-block', {
+          name,
+          range: [node.from, node.to],
+          blocks: renderedBlocks
+            .filter((block) => node.from < block.to && node.to > block.from)
+            .map((block) => ({ kind: block.kind, from: block.from, to: block.to }))
+        })
+        return false
+      }
+      if (frontMatter && node.from < frontMatter.to && node.to > frontMatter.from) {
+        debugEmphasis('skip-frontmatter', { name, range: [node.from, node.to] })
+        return false
+      }
       if (name === 'HTMLTag') {
         const tag = parseInlineHtmlTag(doc.sliceString(node.from, node.to))
         if (tag) {
@@ -376,12 +412,26 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
         name === 'Strikethrough' ||
         name === 'InlineCode'
       ) {
+        debugEmphasis('node', {
+          name,
+          range: [node.from, node.to],
+          raw: doc.sliceString(node.from, node.to),
+          selection: state.selection.ranges.map((range) => [range.from, range.to])
+        })
         const first = node.node.firstChild
         const last = node.node.lastChild
-        if (
+        const markerInMath =
           name !== 'InlineCode' &&
           ((first && overlapsMath(first.from, first.to)) || (last && overlapsMath(last.from, last.to)))
-        ) {
+        if (markerInMath) {
+          debugEmphasis('skip-math-overlap', {
+            name,
+            range: [node.from, node.to],
+            raw: doc.sliceString(node.from, node.to),
+            selection: state.selection.ranges.map((range) => [range.from, range.to]),
+            first: first ? [first.from, first.to] : null,
+            last: last ? [last.from, last.to] : null
+          })
           return false
         }
         if (
@@ -402,15 +452,28 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
                   : 'cm-md-inline-code'
           if (name === 'InlineCode') opaque.push({ from: node.from, to: node.to })
           addMark(first.to, last.from, className)
-          const markersTouched = state.selection.ranges.some(
-            (range) =>
-              (range.from < first.to && range.to > first.from) ||
-              (range.from < last.to && range.to > last.from)
-          )
-          if (!markersTouched) {
-            addHidden(first.from, first.to)
-            addHidden(last.from, last.to)
+          let hiddenFirst = false
+          let hiddenLast = false
+          if (name === 'InlineCode') {
+            if (!touches(node.from, node.to)) {
+              hiddenFirst = addHidden(first.from, first.to)
+              hiddenLast = addHidden(last.from, last.to)
+            }
+          } else {
+            hiddenFirst = addHidden(first.from, first.to)
+            hiddenLast = addHidden(last.from, last.to)
           }
+          debugEmphasis('decorate', {
+            name,
+            className,
+            range: [node.from, node.to],
+            raw: doc.sliceString(node.from, node.to),
+            selection: state.selection.ranges.map((range) => [range.from, range.to]),
+            first: [first.from, first.to],
+            last: [last.from, last.to],
+            hiddenFirst,
+            hiddenLast
+          })
         }
         return true
       }
@@ -517,6 +580,48 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
       if (linkRanges.some((range) => from < range.to && to > range.from)) continue
       addMark(from, to, 'cm-md-link')
     }
+  }
+
+  if (emphasisDebugEnabled()) {
+    const strong: Array<{ from: number; to: number; text: string }> = []
+    const emphasis: Array<{ from: number; to: number; text: string }> = []
+    tree.iterate({
+      from: 0,
+      to: doc.length,
+      enter: (node) => {
+        if (node.name !== 'StrongEmphasis' && node.name !== 'Emphasis') return
+        const target = node.name === 'StrongEmphasis' ? strong : emphasis
+        if (target.length >= 10) return
+        target.push({ from: node.from, to: node.to, text: doc.sliceString(node.from, node.to) })
+      }
+    })
+    const text = doc.toString()
+    const markers: Array<Record<string, unknown>> = []
+    const markerPattern = /(\*\*|__)/g
+    let marker: RegExpExecArray | null
+    while ((marker = markerPattern.exec(text)) !== null && markers.length < 8) {
+      const at = marker.index
+      const node = tree.resolveInner(at, 1)
+      const chain: string[] = []
+      let current: typeof node | null = node
+      while (current && chain.length < 6) {
+        chain.push(current.name)
+        current = current.parent
+      }
+      markers.push({
+        at,
+        marker: marker[0],
+        sample: text.slice(Math.max(0, at - 30), Math.min(text.length, at + 60)),
+        chain
+      })
+    }
+    debugEmphasis('document-scan', {
+      strongCount: strong.length,
+      emphasisCount: emphasis.length,
+      strong: strong.slice(0, 10),
+      emphasis: emphasis.slice(0, 10),
+      markers
+    })
   }
 
   const lineDecorations: Range<Decoration>[] = []
