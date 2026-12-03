@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { spawn } from 'node:child_process'
 import path from 'node:path'
 import { app, Menu } from 'electron'
 import { DEFAULT_SETTINGS, normalizeSettings } from '@shared/settings'
@@ -55,23 +56,29 @@ const ctx = new AppContext(settingsStore, sessionStore, recentService, draftServ
 ctx.refreshMenu = () => Menu.setApplicationMenu(buildApplicationMenu(ctx))
 
 let pendingPath: string | null = extractPath(process.argv)
-let initialPathTaken = false
+const launchedWithFile = pendingPath !== null
 let bootstrapped = false
 
-const gotLock = app.requestSingleInstanceLock()
+const gotLock = launchedWithFile ? true : app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
   app.on('second-instance', (_event, argv) => {
     const target = extractPath(argv)
-    if (target) forwardOpenPath(target)
-    else focusWindow()
+    if (target) {
+      spawnNewInstance(target)
+      return
+    }
+    focusWindow()
   })
 
   app.on('open-file', (event, filePath) => {
     event.preventDefault()
-    if (!app.isReady()) pendingPath = filePath
-    else forwardOpenPath(filePath)
+    if (!app.isReady() || !bootstrapped) {
+      pendingPath = filePath
+      return
+    }
+    spawnNewInstance(filePath)
   })
 
   app.whenReady().then(() => {
@@ -82,7 +89,6 @@ if (!gotLock) {
     registerImageProtocol()
     registerIpc(ctx)
     registerAppIpc(ctx, () => {
-      initialPathTaken = true
       const value = pendingPath
       pendingPath = null
       return value
@@ -105,23 +111,12 @@ if (!gotLock) {
   })
 }
 
-function forwardOpenPath(filePath: string): void {
-  if (!app.isReady() || !bootstrapped) {
-    pendingPath = filePath
-    return
-  }
-  const win = ctx.window
-  if (!win || win.isDestroyed()) {
-    pendingPath = filePath
-    createWindow()
-    return
-  }
-  if (!initialPathTaken) {
-    pendingPath = filePath
-    focusWindow()
-    return
-  }
-  ctx.openPath(filePath)
+function spawnNewInstance(filePath: string): void {
+  const args = app.isPackaged ? [filePath] : [app.getAppPath(), filePath]
+  try {
+    const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore' })
+    child.unref()
+  } catch {}
 }
 
 function focusWindow(): void {
@@ -136,7 +131,6 @@ function focusWindow(): void {
 }
 
 function createWindow(): void {
-  initialPathTaken = false
   createMainWindow(ctx)
 }
 
