@@ -8,7 +8,6 @@ import sub from 'markdown-it-sub'
 import sup from 'markdown-it-sup'
 import anchor from 'markdown-it-anchor'
 import hljs from 'highlight.js'
-import katex from 'katex'
 import mermaid from 'mermaid'
 import DOMPurify from 'dompurify'
 import { extractOutline, resolveImageUrl, slugify } from '@shared/markdown'
@@ -17,6 +16,7 @@ import lightCodeCss from 'highlight.js/styles/github.css?inline'
 import darkCodeCss from 'highlight.js/styles/github-dark.css?inline'
 import exportCss from '../styles/export.css?inline'
 import { preparePandocMarkdown } from './pandocMarkdown'
+import { renderKatex } from './mathRender'
 
 export interface ExportRenderOptions {
   docPath: string | null
@@ -55,6 +55,7 @@ function createRenderer(docPath: string | null): MarkdownIt {
 
   md.inline.ruler.before('escape', 'math_inline', mathInlineRule)
   md.inline.ruler.before('escape', 'math_inline_backslash', mathInlineBackslashRule)
+  md.inline.ruler.before('escape', 'math_display_inline', mathDisplayInlineRule)
   md.block.ruler.before('fence', 'math_block', mathBlockRule, {
     alt: ['paragraph', 'reference', 'blockquote', 'list']
   })
@@ -63,7 +64,7 @@ function createRenderer(docPath: string | null): MarkdownIt {
   })
 
   md.renderer.rules.math_inline = (tokens: Token[], idx: number): string =>
-    renderMath(tokens[idx].content, false)
+    renderMath(tokens[idx].content, tokens[idx].meta?.display === true)
   md.renderer.rules.math_block = (tokens: Token[], idx: number): string =>
     renderMath(tokens[idx].content, true)
 
@@ -302,16 +303,9 @@ async function renderMermaidSvg(code: string, theme: 'light' | 'dark'): Promise<
 }
 
 function renderMath(tex: string, display: boolean): string {
-  try {
-    return katex.renderToString(tex, {
-      displayMode: display,
-      throwOnError: false,
-      output: 'mathml',
-      strict: false
-    })
-  } catch {
-    return `<code class="math-error">${escapeHtml(display ? `$$${tex}$$` : `$${tex}$`)}</code>`
-  }
+  const rendered = renderKatex(tex, display, 'mathml')
+  if (!rendered.error) return rendered.html
+  return `<code class="math-error">${escapeHtml(display ? `$$${tex}$$` : `$${tex}$`)}</code>`
 }
 
 function mathInlineRule(state: StateInline, silent: boolean): boolean {
@@ -357,6 +351,32 @@ function mathInlineBackslashRule(state: StateInline, silent: boolean): boolean {
         const token = state.push('math_inline', 'math', 0)
         token.content = content
         token.markup = '\\('
+      }
+      state.pos = pos + 2
+      return true
+    }
+    pos++
+  }
+  return false
+}
+
+function mathDisplayInlineRule(state: StateInline, silent: boolean): boolean {
+  const start = state.pos
+  if (start + 1 >= state.posMax) return false
+  if (state.src.slice(start, start + 2) !== '$$') return false
+
+  let pos = start + 2
+  while (pos + 1 < state.posMax) {
+    const code = state.src.charCodeAt(pos)
+    if (code === 0x0a) return false
+    if (state.src.slice(pos, pos + 2) === '$$') {
+      const content = state.src.slice(start + 2, pos)
+      if (!content.trim()) return false
+      if (!silent) {
+        const token = state.push('math_inline', 'math', 0)
+        token.content = content
+        token.markup = '$$'
+        token.meta = { display: true }
       }
       state.pos = pos + 2
       return true

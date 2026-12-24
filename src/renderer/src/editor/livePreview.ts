@@ -8,8 +8,8 @@ import {
   type DecorationSet,
   type ViewUpdate
 } from '@codemirror/view'
-import katex from 'katex'
 import { findInlineMath } from './inlineMath'
+import { renderKatex } from './mathRender'
 import { previewMouseSelection } from './previewSelection'
 import { debugEmphasis, emphasisDebugEnabled, logEmphasisDom } from './debug'
 import { mathFenceKind } from '@shared/markdown'
@@ -241,6 +241,10 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
         return false
       }
       if (name === 'Autolink') {
+        if (overlapsMath(node.from, node.to)) {
+          debugEmphasis('skip-link-math', { name, range: [node.from, node.to] })
+          return false
+        }
         let urlNode: { from: number; to: number } | null = null
         let openMark: { from: number; to: number } | null = null
         let closeMark: { from: number; to: number } | null = null
@@ -264,6 +268,10 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
         return false
       }
       if (name === 'LinkReference') {
+        if (overlapsMath(node.from, node.to)) {
+          debugEmphasis('skip-link-math', { name, range: [node.from, node.to] })
+          return false
+        }
         let child = node.node.firstChild
         while (child) {
           if (child.name === 'LinkLabel') addMark(child.from, child.to, 'cm-md-link-label')
@@ -374,6 +382,10 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
         return false
       }
       if (name === 'Link') {
+        if (overlapsMath(node.from, node.to)) {
+          debugEmphasis('skip-link-math', { name, range: [node.from, node.to] })
+          return false
+        }
         const raw = doc.sliceString(node.from, node.to)
         if (/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i.test(raw)) return true
         const parsed = parseLink(raw)
@@ -509,7 +521,7 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
       continue
     }
 
-    if (mathFenceKind(text)) {
+    if (mathFenceKind(text.trimStart())) {
       addLineClass(line.from, 'cm-md-math-fence')
       inMathBlock = !inMathBlock
       continue
@@ -519,7 +531,7 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
     const quote = /^(\s{0,3}(?:>\s?)+)/.exec(text)
     if (quote) {
       addLineClass(line.from, 'cm-md-quote-line')
-      if (!touches(line.from, line.to)) addHidden(line.from, line.from + quote[1].length)
+      addHidden(line.from, line.from + quote[1].length)
       const quoteText = text.slice(quote[1].length)
       const alertMatch = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i.exec(quoteText.trim())
       if (alertMatch) {
@@ -868,15 +880,12 @@ class MathInlineWidget extends WidgetType {
   toDOM(view: EditorView): HTMLElement {
     const wrapper = document.createElement('span')
     wrapper.className = this.display ? 'cm-md-math cm-md-math-display' : 'cm-md-math'
-    try {
-      wrapper.innerHTML = katex.renderToString(this.tex, {
-        displayMode: this.display,
-        throwOnError: false,
-        output: 'html'
-      })
-    } catch {
+    const rendered = renderKatex(this.tex, this.display)
+    if (rendered.error) {
       wrapper.classList.add('cm-md-math-error')
       wrapper.textContent = this.display ? `\\[${this.tex}\\]` : `\\(${this.tex}\\)`
+    } else {
+      wrapper.innerHTML = rendered.html
     }
     selectOnMouseDown(wrapper, view, this.pos)
     return wrapper

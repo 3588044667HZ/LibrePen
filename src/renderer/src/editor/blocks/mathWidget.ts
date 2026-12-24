@@ -1,6 +1,6 @@
 import { WidgetType, type EditorView } from '@codemirror/view'
-import katex from 'katex'
-import { mathFenceKind } from '@shared/markdown'
+import { parseMathBlock } from '@shared/math'
+import { renderKatex } from '../mathRender'
 import { editBlock } from './blockState'
 import { applyIconButton } from './iconButton'
 import type { BlockDescriptor, BlockWidgetFactory } from './types'
@@ -9,6 +9,7 @@ import '../../styles/code-math.css'
 interface MathParts {
   tex: string
   openingLength: number
+  marker?: string
 }
 
 function splitLine(line: string): string {
@@ -25,22 +26,20 @@ function trimBlank(lines: string[]): string[] {
 
 function extractMath(content: string): MathParts {
   const lines = content.split('\n').map(splitLine)
-  const first = lines[0] ?? ''
-  const fence = /^ {0,3}(`{3,}|~{3,})/.exec(first)
+  const firstRaw = lines[0] ?? ''
+  const listMatch = /^\s*(?:[-*+]|\d+[.)])\s+/.exec(firstRaw)
+  const opening = listMatch ? firstRaw.slice(listMatch[0].length) : firstRaw.trimStart()
+  const marker = listMatch ? listMatch[0].trim() : undefined
+  const fence = /^ {0,3}(`{3,}|~{3,})/.exec(opening)
   if (fence) {
     const body = lines.slice(1)
     const closing = new RegExp(`^ {0,3}${fence[1][0]}{${fence[1].length},}\\s*$`)
     if (body.length > 0 && closing.test(body[body.length - 1])) body.pop()
-    return { tex: trimBlank(body).join('\n'), openingLength: first.length }
+    return { tex: trimBlank(body).join('\n'), openingLength: firstRaw.length, marker }
   }
-  let body = lines
-  const firstKind = mathFenceKind(first)
-  if (firstKind === '$$' || firstKind === '\\[') {
-    const closeKind = firstKind === '\\[' ? '\\]' : '$$'
-    body = body.slice(1)
-    if (body.length > 0 && mathFenceKind(body[body.length - 1]) === closeKind) body = body.slice(0, -1)
-  }
-  return { tex: trimBlank(body).join('\n'), openingLength: first.length }
+  const parsed = parseMathBlock(lines, 0, lines.length - 1)
+  if (parsed) return { tex: parsed.tex, openingLength: firstRaw.length, marker: parsed.marker }
+  return { tex: trimBlank(lines).join('\n'), openingLength: firstRaw.length, marker }
 }
 
 class MathBlockWidget extends WidgetType {
@@ -81,24 +80,29 @@ class MathBlockWidget extends WidgetType {
     body.className = 'cm-math-body'
     body.addEventListener('click', () => this.edit(view))
 
+    const rendered = renderKatex(this.parts.tex, true)
     let failure: string | null = null
-    try {
-      body.innerHTML = katex.renderToString(this.parts.tex, {
-        displayMode: true,
-        throwOnError: false,
-        output: 'html'
-      })
-      const errorNode = body.querySelector('.katex-error')
-      if (errorNode) failure = errorNode.getAttribute('title') || '公式渲染失败'
-    } catch (error) {
-      failure = error instanceof Error && error.message ? error.message : '公式渲染失败'
+    if (rendered.error) {
+      failure = '公式渲染失败'
+    } else {
+      body.innerHTML = rendered.html
     }
     if (failure) {
       body.textContent = ''
       body.appendChild(this.errorCard(failure, view))
     }
 
-    root.append(toolbar, body)
+    if (this.parts.marker) {
+      const row = document.createElement('div')
+      row.className = 'cm-math-list-row'
+      const marker = document.createElement('span')
+      marker.className = 'cm-math-list-marker'
+      marker.textContent = this.parts.marker
+      row.append(marker, body)
+      root.append(toolbar, row)
+    } else {
+      root.append(toolbar, body)
+    }
     return root
   }
 

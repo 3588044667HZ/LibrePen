@@ -443,3 +443,20 @@ html[data-theme='dark'] .cm-code-block {
   padding: 0;
   min-width: 0;
 }
+
+.cm-math-list-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.cm-math-list-marker {
+  flex: 0 0 auto;
+  padding: 10px 0 0 8px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.cm-math-list-row .cm-math-body {
+  flex: 1;
+}

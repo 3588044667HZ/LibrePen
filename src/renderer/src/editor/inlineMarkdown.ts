@@ -1,5 +1,7 @@
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
+import { findInlineMath } from './inlineMath'
+import { renderKatex } from './mathRender'
 
 const md = new MarkdownIt({
   html: false,
@@ -7,10 +9,71 @@ const md = new MarkdownIt({
   breaks: false
 })
 
-export function renderInlineMarkdown(text: string): string {
-  const html = md.renderInline(text)
+function sanitize(html: string): string {
   return DOMPurify.sanitize(html, {
     ALLOWED_TAGS: ['code', 'strong', 'em', 's', 'del', 'a', 'br', 'mark', 'sub', 'sup'],
     ALLOWED_ATTR: ['href', 'title', 'target', 'rel']
   })
+}
+
+function inlineCodeRanges(text: string): Array<{ from: number; to: number }> {
+  const ranges: Array<{ from: number; to: number }> = []
+  let index = 0
+  while (index < text.length) {
+    if (text[index] !== '`') {
+      index++
+      continue
+    }
+    const start = index
+    while (index < text.length && text[index] === '`') index++
+    const ticks = index - start
+    let search = index
+    let end = -1
+    while (search < text.length) {
+      if (text[search] !== '`') {
+        search++
+        continue
+      }
+      const runStart = search
+      while (search < text.length && text[search] === '`') search++
+      if (search - runStart === ticks) {
+        end = search
+        break
+      }
+    }
+    if (end < 0) continue
+    ranges.push({ from: start, to: end })
+    index = end
+  }
+  return ranges
+}
+
+export function renderInlineMarkdown(text: string): string {
+  const codeRanges = inlineCodeRanges(text)
+  const matches = findInlineMath(text, 0).filter(
+    (match) => !codeRanges.some((range) => match.from < range.to && match.to > range.from)
+  )
+  if (matches.length === 0) return sanitize(md.renderInline(text))
+
+  const math: string[] = []
+  let masked = ''
+  let cursor = 0
+  for (const match of matches) {
+    masked += text.slice(cursor, match.from)
+    const token = `@@LIBREPEN_MATH_${math.length}@@`
+    masked += token
+    const rendered = renderKatex(match.tex, match.display)
+    math.push(
+      rendered.error
+        ? `<span class="math-error">${md.utils.escapeHtml(match.tex)}</span>`
+        : `<span class="cm-table-math${match.display ? ' cm-table-math-display' : ''}">${rendered.html}</span>`
+    )
+    cursor = match.to
+  }
+  masked += text.slice(cursor)
+  let html = sanitize(md.renderInline(masked))
+  for (let index = 0; index < math.length; index++) {
+    html = html.replace(`@@LIBREPEN_MATH_${index}@@`, () => math[index])
+  }
+  return html
 }

@@ -1,13 +1,13 @@
 import { StateEffect, StateField, type EditorState, type Extension, type Range } from '@codemirror/state'
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view'
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
-import { mathFenceKind, type MathFenceKind } from '@shared/markdown'
 import type {
   BlockDescriptor,
   BlockKind,
   BlockRenderContext,
   BlockWidgetFactory
 } from './types'
+import { parseMathBlock } from '@shared/math'
 
 export interface BlockLayer {
   extension: Extension
@@ -185,33 +185,20 @@ function collectBlocks(state: EditorState): BlockDescriptor[] {
     }
   })
 
-  let mathStart: { line: number; close: MathFenceKind } | null = null
-  for (let lineNo = 1; lineNo <= doc.lines; lineNo++) {
-    const line = doc.line(lineNo)
-    if (excluded.some((range) => line.from >= range.from && line.from < range.to)) {
-      mathStart = null
+  const lines = Array.from({ length: doc.lines }, (_, index) => doc.line(index + 1).text)
+  for (let index = 0; index < lines.length; index++) {
+    const line = doc.line(index + 1)
+    if (excluded.some((range) => line.from >= range.from && line.from < range.to)) continue
+    const math = parseMathBlock(lines, index, lines.length - 1)
+    if (math) {
+      const from = doc.line(math.startLine + 1).from
+      const to = doc.line(math.endLine + 1).to
+      blocks.push({ kind: 'math', from, to, content: doc.sliceString(from, to) })
+      excluded.push({ from, to })
+      index = math.endLine
       continue
     }
     const text = line.text
-    const fence = mathFenceKind(text)
-    if (fence) {
-      if (!mathStart) {
-        mathStart = { line: lineNo, close: fence === '\\[' ? '\\]' : '$$' }
-      } else if (fence === mathStart.close) {
-        const from = doc.line(mathStart.line).from
-        const to = line.to
-        blocks.push({
-          kind: 'math',
-          from,
-          to,
-          content: doc.sliceString(from, to)
-        })
-        excluded.push({ from, to })
-        mathStart = null
-      }
-      continue
-    }
-    if (mathStart !== null) continue
     if (/^\s{0,3}\[toc\]\s*$/i.test(text)) {
       blocks.push({ kind: 'toc', from: line.from, to: line.to, content: text })
       excluded.push({ from: line.from, to: line.to })
