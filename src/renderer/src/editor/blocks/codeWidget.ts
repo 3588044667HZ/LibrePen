@@ -12,9 +12,8 @@ import {
   LanguageDescription,
   syntaxHighlighting
 } from '@codemirror/language'
-import { languages } from '@codemirror/language-data'
 import { tags } from '@lezer/highlight'
-import hljs from 'highlight.js'
+import type { HLJSApi } from 'highlight.js'
 import { editBlock } from './blockState'
 import { applyIconButton } from './iconButton'
 import type { BlockDescriptor, BlockWidgetFactory } from './types'
@@ -67,20 +66,25 @@ function serializeCode(parts: CodeParts, code: string): string {
   return `${parts.openingLine}\n${body}${body.endsWith('\n') ? '' : '\n'}${parts.closingLine}`
 }
 
-function escapeHtml(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+let highlightApi: Promise<HLJSApi | null> | null = null
+
+function loadHighlight(): Promise<HLJSApi | null> {
+  if (!highlightApi) {
+    highlightApi = import('highlight.js')
+      .then((module) => module.default)
+      .catch(() => null)
+  }
+  return highlightApi
 }
 
-function highlightCode(code: string, language: string): string {
+async function highlightInto(target: HTMLElement, code: string, language: string): Promise<void> {
+  const hljs = await loadHighlight()
+  if (!hljs) return
   const lang = language.toLowerCase()
-  if (lang && hljs.getLanguage(lang)) {
-    try {
-      return hljs.highlight(code, { language: lang }).value
-    } catch {
-      return escapeHtml(code)
-    }
-  }
-  return escapeHtml(code)
+  if (!lang || !hljs.getLanguage(lang)) return
+  try {
+    target.innerHTML = hljs.highlight(code, { language: lang }).value
+  } catch {}
 }
 
 function codeEditorTheme(dark: boolean) {
@@ -270,7 +274,8 @@ class CodeBlockWidget extends WidgetType {
     pre.className = 'cm-code-pre'
     const code = document.createElement('code')
     code.className = 'hljs'
-    code.innerHTML = highlightCode(this.parts.code, this.parts.language)
+    code.textContent = this.parts.code
+    if (this.parts.language) void highlightInto(code, this.parts.code, this.parts.language)
     pre.appendChild(code)
     body.append(gutter, pre)
 
@@ -368,18 +373,19 @@ class CodeBlockWidget extends WidgetType {
 
   private loadLanguage(nested: EditorView, view: EditorView): void {
     if (!this.parts.language) return
-    const description = LanguageDescription.matchLanguageName(
-      languages,
-      this.parts.language,
-      true
-    )
-    if (!description) return
-    void description
-      .load()
-      .then((support) => {
-        if (this.nested !== nested) return
-        nested.dispatch({ effects: this.languageSlot.reconfigure(support) })
-        view.requestMeasure()
+    void import('@codemirror/language-data')
+      .then(({ languages }) => {
+        const description = LanguageDescription.matchLanguageName(
+          languages,
+          this.parts.language,
+          true
+        )
+        if (!description) return
+        return description.load().then((support) => {
+          if (this.nested !== nested) return
+          nested.dispatch({ effects: this.languageSlot.reconfigure(support) })
+          view.requestMeasure()
+        })
       })
       .catch(() => undefined)
   }

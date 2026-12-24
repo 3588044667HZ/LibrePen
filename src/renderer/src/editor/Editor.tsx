@@ -34,7 +34,6 @@ import {
   markdownKeymap,
   markdownLanguage
 } from '@codemirror/lang-markdown'
-import { languages } from '@codemirror/language-data'
 import type { Settings } from '@shared/types'
 import {
   lineRangeForSelection,
@@ -111,6 +110,7 @@ const CONTEXT_MENU_ITEMS: ContextMenuItem[] = [
 
 interface EditorProps {
   initialContent: string
+  documentId: number
   docPath: string | null
   settings: Settings
   theme: 'light' | 'dark'
@@ -135,8 +135,11 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null)
   const propsRef = useRef(props)
   propsRef.current = props
+  const documentIdRef = useRef(props.documentId)
 
   const compartments = useRef({
+    history: new Compartment(),
+    markdown: new Compartment(),
     wrap: new Compartment(),
     numbers: new Compartment(),
     tabSize: new Compartment(),
@@ -255,14 +258,14 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
       state: EditorState.create({
         doc: propsRef.current.initialContent,
         extensions: [
-          history(),
+          compartments.history.of(history()),
           drawSelection(),
           dropCursor(),
           search({ top: true }),
           placeholderExt('开始写作…'),
           EditorView.contentAttributes.of({ id: 'write' }),
           markdownAutocomplete(),
-          markdown({ base: markdownLanguage, codeLanguages: languages }),
+          compartments.markdown.of(markdown({ base: markdownLanguage, codeLanguages: [] })),
           compartments.tabSize.of(EditorState.tabSize.of(settings.editor.tabSize)),
           compartments.wrap.of(settings.editor.lineWrapping ? EditorView.lineWrapping : []),
           compartments.numbers.of(settings.editor.showLineNumbers ? lineNumbers() : []),
@@ -333,6 +336,16 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
     })
     viewRef.current = view
     view.focus()
+    void import('@codemirror/language-data')
+      .then(({ languages }) => {
+        if (!view.dom.isConnected || viewRef.current !== view) return
+        view.dispatch({
+          effects: compartments.markdown.reconfigure(
+            markdown({ base: markdownLanguage, codeLanguages: languages })
+          )
+        })
+      })
+      .catch(() => undefined)
     propsRef.current.onCursor(1, 1)
 
     return () => {
@@ -341,6 +354,22 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    if (documentIdRef.current === props.documentId) return
+    documentIdRef.current = props.documentId
+    const view = viewRef.current
+    if (!view) return
+    const content = propsRef.current.initialContent
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: content },
+      selection: { anchor: 0 },
+      effects: compartments.history.reconfigure(history())
+    })
+    view.scrollDOM.scrollTop = 0
+    view.focus()
+    propsRef.current.onCursor(1, 1)
+  }, [props.documentId, compartments])
 
   useEffect(() => {
     if (!props.sourceMode) return
