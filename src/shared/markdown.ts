@@ -219,12 +219,18 @@ export function resolveImageUrl(docPath: string | null, rawSrc: string): string 
   if (isRemoteImage(src) || isDataImage(src) || src.startsWith('blob:')) return src
 
   let local = src
-  if (/^file:\/\//i.test(local)) {
+  const isFileUrl = /^file:\/\//i.test(local)
+  if (isFileUrl) {
     try {
       local = decodeURIComponent(local.replace(/^file:\/\//i, ''))
       if (/^\/[a-zA-Z]:/.test(local)) local = local.slice(1)
     } catch {
       return ''
+    }
+  } else {
+    try {
+      local = decodeURIComponent(local)
+    } catch {
     }
   }
   local = local.replace(/\\/g, '/')

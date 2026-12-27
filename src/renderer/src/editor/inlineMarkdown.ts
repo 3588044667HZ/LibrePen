@@ -1,7 +1,7 @@
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import { findInlineMath } from './inlineMath'
-import { renderKatex } from './mathRender'
+import { renderKatexDeferred } from './mathRender'
 
 const md = new MarkdownIt({
   html: false,
@@ -62,11 +62,9 @@ export function renderInlineMarkdown(text: string): string {
     masked += text.slice(cursor, match.from)
     const token = `@@LIBREPEN_MATH_${math.length}@@`
     masked += token
-    const rendered = renderKatex(match.tex, match.display)
+    const escaped = md.utils.escapeHtml(match.tex)
     math.push(
-      rendered.error
-        ? `<span class="math-error">${md.utils.escapeHtml(match.tex)}</span>`
-        : `<span class="cm-table-math${match.display ? ' cm-table-math-display' : ''}">${rendered.html}</span>`
+      `<span class="cm-table-math${match.display ? ' cm-table-math-display' : ''}" data-math-tex="${escaped}" data-math-display="${match.display ? '1' : '0'}">${escaped}</span>`
     )
     cursor = match.to
   }
@@ -76,4 +74,22 @@ export function renderInlineMarkdown(text: string): string {
     html = html.replace(`@@LIBREPEN_MATH_${index}@@`, () => math[index])
   }
   return html
+}
+
+export function hydrateInlineMarkdown(root: ParentNode, onRendered?: () => void): void {
+  root.querySelectorAll<HTMLElement>('.cm-table-math[data-math-tex]').forEach((element) => {
+    const tex = element.dataset.mathTex
+    if (tex === undefined) return
+    const display = element.dataset.mathDisplay === '1'
+    renderKatexDeferred(tex, display, 'html', (rendered) => {
+      if (rendered.error) {
+        element.classList.add('math-error')
+        element.textContent = display ? `$$${tex}$$` : `$${tex}$`
+      } else {
+        element.innerHTML = rendered.html
+      }
+      element.classList.remove('cm-table-math-pending')
+      onRendered?.()
+    })
+  })
 }

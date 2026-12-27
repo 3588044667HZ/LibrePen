@@ -32,6 +32,10 @@
     "src/renderer/src/editor/dragGuard.ts",
     "src/renderer/src/editor/inlineMath.ts",
     "src/renderer/src/editor/mathRender.ts",
+    "src/renderer/src/editor/mathRenderSync.ts",
+    "src/renderer/src/editor/blocks/blockState.ts",
+    "src/renderer/src/editor/blocks/fence.ts",
+    "src/renderer/src/editor/blocks/types.ts",
     "tests/**/*.ts"
   ]
 }

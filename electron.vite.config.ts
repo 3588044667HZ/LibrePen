@@ -7,7 +7,7 @@ const renderer = resolve(__dirname, 'src/renderer/src')
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin()],
+    plugins: [externalizeDepsPlugin({ exclude: ['iconv-lite', 'jschardet'] })],
     resolve: { alias: { '@shared': shared } }
   },
   preload: {

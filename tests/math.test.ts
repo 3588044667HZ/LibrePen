@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { findInlineMath, parseMathBlock } from '../src/shared/math'
-import { renderKatex } from '../src/renderer/src/editor/mathRender'
+import { renderKatex } from '../src/renderer/src/editor/mathRenderSync'
+import { renderKatexAsync } from '../src/renderer/src/editor/mathRender'
 
 describe('math parsing', () => {
   it('parses single-line display math', () => {
@@ -48,5 +49,11 @@ describe('math parsing', () => {
     expect(renderKatex('x^2', false).error).toBe(false)
     expect(renderKatex('x^2', false).html).toContain('katex')
     expect(renderKatex('\\notacommand{', true).error).toBe(true)
+  })
+
+  it('renders formulas through the dynamic katex loader', async () => {
+    const rendered = await renderKatexAsync('a^2 + b^2', false)
+    expect(rendered.error).toBe(false)
+    expect(rendered.html).toContain('katex')
   })
 })

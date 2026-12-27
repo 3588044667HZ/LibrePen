@@ -1,6 +1,6 @@
 import { WidgetType, type EditorView } from '@codemirror/view'
 import { parseMathBlock } from '@shared/math'
-import { renderKatex } from '../mathRender'
+import { renderKatexDeferred, requestMathMeasure } from '../mathRender'
 import { editBlock } from './blockState'
 import { applyIconButton } from './iconButton'
 import type { BlockDescriptor, BlockWidgetFactory } from './types'
@@ -80,17 +80,16 @@ class MathBlockWidget extends WidgetType {
     body.className = 'cm-math-body'
     body.addEventListener('click', () => this.edit(view))
 
-    const rendered = renderKatex(this.parts.tex, true)
-    let failure: string | null = null
-    if (rendered.error) {
-      failure = '公式渲染失败'
-    } else {
-      body.innerHTML = rendered.html
-    }
-    if (failure) {
-      body.textContent = ''
-      body.appendChild(this.errorCard(failure, view))
-    }
+    body.textContent = this.parts.tex
+    renderKatexDeferred(this.parts.tex, true, 'html', (rendered) => {
+      if (rendered.error) {
+        body.textContent = ''
+        body.appendChild(this.errorCard('公式渲染失败', view))
+      } else {
+        body.innerHTML = rendered.html
+      }
+      requestMathMeasure(view)
+    })
 
     if (this.parts.marker) {
       const row = document.createElement('div')

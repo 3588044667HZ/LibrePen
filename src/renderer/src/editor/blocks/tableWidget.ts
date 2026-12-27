@@ -1,7 +1,8 @@
 ﻿import { WidgetType, type EditorView } from '@codemirror/view'
 import { editBlock } from './blockState'
 import { applyIconButton } from './iconButton'
-import { renderInlineMarkdown } from '../inlineMarkdown'
+import { hydrateInlineMarkdown, renderInlineMarkdown } from '../inlineMarkdown'
+import { requestMathMeasure } from '../mathRender'
 import {
   addColumn,
   addRow,
@@ -162,6 +163,7 @@ class TableWidget extends WidgetType {
       const column = Number(cell.dataset.col ?? '0')
       this.openPanel(view, row, column)
     })
+    hydrateInlineMarkdown(table, () => requestMathMeasure(view))
     return table
   }
 

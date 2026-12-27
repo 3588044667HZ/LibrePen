@@ -78,6 +78,9 @@ describe('resolveImageUrl', () => {
     expect(resolveImageUrl('C:/docs/sub/a.md', '..\\img\\x.png')).toBe(
       'mdimg://local/C%3A%2Fdocs%2Fimg%2Fx.png'
     )
+    expect(resolveImageUrl('F:/docs/lesson.md', 'assets/lesson%201/a%20b.png')).toBe(
+      `mdimg://local/${encodeURIComponent('F:/docs/assets/lesson 1/a b.png')}`
+    )
   })
 
   it('resolves absolute posix and windows paths', () => {

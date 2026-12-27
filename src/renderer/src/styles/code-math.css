@@ -140,6 +140,7 @@ html[data-theme='dark'] .cm-code-block {
   font-size: var(--code-font-size, 12.5px);
   line-height: 1.6;
   tab-size: 2;
+  user-select: text;
 }
 
 .cm-code-pre code {

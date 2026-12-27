@@ -5,7 +5,6 @@
   type CompletionResult,
   type CompletionSource
 } from '@codemirror/autocomplete'
-import { languages } from '@codemirror/language-data'
 import type { EditorState, Extension } from '@codemirror/state'
 
 const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/
@@ -140,20 +139,30 @@ interface LanguageOption {
   detail: string
 }
 
-const LANGUAGE_OPTIONS: LanguageOption[] = (() => {
-  const seen = new Set<string>()
-  const options: LanguageOption[] = []
-  for (const description of languages) {
-    const tokens =
-      description.alias.length > 0 ? description.alias : [description.name.toLowerCase()]
-    for (const token of tokens) {
-      if (!token || seen.has(token)) continue
-      seen.add(token)
-      options.push({ label: token, detail: description.name })
-    }
+let languageOptionsPromise: Promise<LanguageOption[]> | null = null
+let languageOptions: LanguageOption[] | null = null
+
+function loadLanguageOptions(): Promise<LanguageOption[]> {
+  if (languageOptions) return Promise.resolve(languageOptions)
+  if (!languageOptionsPromise) {
+    languageOptionsPromise = import('@codemirror/language-data').then(({ languages }) => {
+      const seen = new Set<string>()
+      const options: LanguageOption[] = []
+      for (const description of languages) {
+        const tokens =
+          description.alias.length > 0 ? description.alias : [description.name.toLowerCase()]
+        for (const token of tokens) {
+          if (!token || seen.has(token)) continue
+          seen.add(token)
+          options.push({ label: token, detail: description.name })
+        }
+      }
+      languageOptions = options.sort((a, b) => a.label.localeCompare(b.label))
+      return languageOptions
+    })
   }
-  return options.sort((a, b) => a.label.localeCompare(b.label))
-})()
+  return languageOptionsPromise
+}
 
 function fenceOpenBefore(state: EditorState, lineNumber: number): boolean {
   let fence: string | null = null
@@ -192,18 +201,20 @@ const emojiSource: CompletionSource = (context: CompletionContext): CompletionRe
   }
 }
 
-const fenceLanguageSource: CompletionSource = (
+const fenceLanguageSource: CompletionSource = async (
   context: CompletionContext
-): CompletionResult | null => {
+): Promise<CompletionResult | null> => {
   const state = context.state
   const line = state.doc.lineAt(context.pos)
   const before = line.text.slice(0, context.pos - line.from)
   const match = FENCE_INFO_RE.exec(before)
   if (!match) return null
   if (fenceOpenBefore(state, line.number)) return null
+  const allOptions = await loadLanguageOptions()
+  if (context.aborted) return null
   const raw = match[1]
   const prefix = raw.trim().toLowerCase()
-  const options = LANGUAGE_OPTIONS.filter((option) =>
+  const options = allOptions.filter((option) =>
     option.label.toLowerCase().startsWith(prefix)
   )
     .slice(0, 80)

@@ -58,6 +58,9 @@ ctx.refreshMenu = () => Menu.setApplicationMenu(buildApplicationMenu(ctx))
 let pendingPath: string | null = extractPath(process.argv)
 const launchedWithFile = pendingPath !== null
 let bootstrapped = false
+const recentLaunches = new Map<string, number>()
+const LAUNCH_DEDUPE_MS = 2000
+if (pendingPath) rememberLaunch(pendingPath)
 
 const gotLock = launchedWithFile ? true : app.requestSingleInstanceLock()
 if (!gotLock) {
@@ -66,6 +69,7 @@ if (!gotLock) {
   app.on('second-instance', (_event, argv) => {
     const target = extractPath(argv)
     if (target) {
+      if (pendingPath && launchKey(pendingPath) === launchKey(target)) return
       spawnNewInstance(target)
       return
     }
@@ -76,8 +80,10 @@ if (!gotLock) {
     event.preventDefault()
     if (!app.isReady() || !bootstrapped) {
       pendingPath = filePath
+      rememberLaunch(filePath)
       return
     }
+    if (pendingPath && launchKey(pendingPath) === launchKey(filePath)) return
     spawnNewInstance(filePath)
   })
 
@@ -112,7 +118,10 @@ if (!gotLock) {
 }
 
 function spawnNewInstance(filePath: string): void {
-  const args = app.isPackaged ? [filePath] : [app.getAppPath(), filePath]
+  const target = path.resolve(filePath)
+  const now = Date.now()
+  if (!rememberLaunch(target, now)) return
+  const args = app.isPackaged ? [target] : [app.getAppPath(), target]
   try {
     const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore' })
     child.unref()
@@ -146,4 +155,22 @@ function extractPath(argv: string[]): string | null {
     }
   }
   return null
+}
+
+function launchKey(filePath: string): string {
+  const target = path.resolve(filePath)
+  return process.platform === 'win32' ? target.toLowerCase() : target
+}
+
+function rememberLaunch(filePath: string, now = Date.now()): boolean {
+  const key = launchKey(filePath)
+  const last = recentLaunches.get(key)
+  if (last !== undefined && now - last < LAUNCH_DEDUPE_MS) return false
+  recentLaunches.set(key, now)
+  if (recentLaunches.size > 32) {
+    for (const [entry, time] of recentLaunches) {
+      if (now - time >= LAUNCH_DEDUPE_MS) recentLaunches.delete(entry)
+    }
+  }
+  return true
 }

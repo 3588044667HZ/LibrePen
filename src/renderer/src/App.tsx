@@ -88,6 +88,8 @@ export default function App() {
   const saveRef = useRef<(saveAs?: boolean, silent?: boolean) => Promise<boolean>>(async () => false)
   const saveTaskRef = useRef<Promise<boolean> | null>(null)
   const openTokenRef = useRef(0)
+  const openingPathRef = useRef<string | null>(null)
+  const outlineTokenRef = useRef(0)
   const openFileRef = useRef<(path: string) => Promise<void>>(async () => undefined)
   const commandRef = useRef<(command: string, args?: unknown) => void>(() => undefined)
 
@@ -308,6 +310,19 @@ export default function App() {
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   }
 
+  function scheduleOutline(content: string): void {
+    const token = ++outlineTokenRef.current
+    const run = (): void => {
+      if (token !== outlineTokenRef.current || contentRef.current !== content) return
+      setOutline(extractOutline(content))
+    }
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(run, { timeout: 300 })
+    } else {
+      window.setTimeout(run, 0)
+    }
+  }
+
   function setDocument(
     payload: DocPayload,
     options?: { content?: string; savedContent?: string; dirty?: boolean; draftId?: string }
@@ -333,7 +348,7 @@ export default function App() {
     setDirty(isDirty)
     setDoc(next)
     setDocKey((value) => value + 1)
-    setOutline(extractOutline(content))
+    scheduleOutline(content)
     setCursor({ line: 1, column: 1 })
   }
 
@@ -393,7 +408,7 @@ export default function App() {
     dirtyRef.current = dirtyAfter
     setDirty(dirtyAfter)
     setDoc(next)
-    setOutline(extractOutline(live))
+    scheduleOutline(live)
     if (draftTimerRef.current) {
       clearTimeout(draftTimerRef.current)
       draftTimerRef.current = null
@@ -500,18 +515,24 @@ export default function App() {
       if (reveal) editorRef.current?.revealPosition(reveal.line, reveal.column, reveal.length)
       return
     }
-    if (!(await ensureSaved())) return
-    const token = ++openTokenRef.current
-    const result = await window.api.files.read(path)
-    if (token !== openTokenRef.current) return
-    if (!result.ok || !result.value) {
-      showToast(result.error ?? '无法打开文件', true)
-      return
+    if (openingPathRef.current === path) return
+    openingPathRef.current = path
+    try {
+      if (!(await ensureSaved())) return
+      const token = ++openTokenRef.current
+      const result = await window.api.files.read(path)
+      if (token !== openTokenRef.current) return
+      if (!result.ok || !result.value) {
+        showToast(result.error ?? '无法打开文件', true)
+        return
+      }
+      pendingRevealRef.current = reveal ?? null
+      setDocument(result.value)
+      await window.api.recent.add(path)
+      await refreshRecent()
+    } finally {
+      if (openingPathRef.current === path) openingPathRef.current = null
     }
-    pendingRevealRef.current = reveal ?? null
-    setDocument(result.value)
-    await window.api.recent.add(path)
-    await refreshRecent()
   }
   openFileRef.current = openFile
 
@@ -557,7 +578,7 @@ export default function App() {
     }
     if (statsTimerRef.current) clearTimeout(statsTimerRef.current)
     statsTimerRef.current = setTimeout(() => {
-      setOutline(extractOutline(content))
+      scheduleOutline(content)
     }, 250)
     scheduleDraft(content)
   }

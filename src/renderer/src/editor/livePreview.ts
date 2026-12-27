@@ -9,11 +9,11 @@ import {
   type ViewUpdate
 } from '@codemirror/view'
 import { findInlineMath } from './inlineMath'
-import { renderKatex } from './mathRender'
+import { renderKatexDeferred, requestMathMeasure } from './mathRender'
 import { previewMouseSelection } from './previewSelection'
 import { debugEmphasis, emphasisDebugEnabled, logEmphasisDom } from './debug'
 import { mathFenceKind } from '@shared/markdown'
-import { createBlockLayer, type BlockLayer } from './blocks/blockState'
+import { blockEditField, createBlockLayer, type BlockLayer } from './blocks/blockState'
 import { createTableWidget } from './blocks/tableWidget'
 import { createCodeWidget } from './blocks/codeWidget'
 import { createMathWidget } from './blocks/mathWidget'
@@ -74,7 +74,18 @@ export function livePreview(options: LivePreviewOptions) {
     }
 
     update(update: ViewUpdate): void {
-      if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusChanged) {
+      const editingChanged =
+        update.startState.field(blockEditField, false) !== update.state.field(blockEditField, false)
+      const syntaxChanged = syntaxTree(update.startState) !== syntaxTree(update.state)
+      const renderedChanged = layer.rendered(update.startState) !== layer.rendered(update.state)
+      if (
+        update.docChanged ||
+        update.selectionSet ||
+        update.viewportChanged ||
+        editingChanged ||
+        syntaxChanged ||
+        renderedChanged
+      ) {
         const built = buildDecorations(update.view, options, layer)
         this.decorations = built.decorations
         this.atomic = built.atomic
@@ -106,7 +117,7 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
   const excluded: Interval[] = []
   const opaque: Array<{ from: number; to: number }> = []
   const viewport = view.viewport
-  const tree = ensureSyntaxTree(state, viewport.to, 200) ?? syntaxTree(state)
+  const tree = ensureSyntaxTree(state, viewport.to, 8) ?? syntaxTree(state)
   debugEmphasis('syntax-tree', {
     treeLength: tree.length,
     docLength: doc.length,
@@ -508,16 +519,16 @@ function buildDecorations(view: EditorView, options: LivePreviewOptions, layer: 
     const line = doc.line(n)
     const text = line.text
     if (inRenderedBlock(line.from)) continue
-    if (text.trim().length === 0) {
-      alert = null
-      if (view.state.doc.length > 0) addLineClass(line.from, 'cm-md-blank')
-      continue
-    }
     if (frontMatter && line.from >= frontMatter.from && line.from < frontMatter.to) continue
 
     const blocked = insideExcluded(line.from)
     if (blocked) {
       addLineClass(line.from, blocked.kind === 'html' ? 'cm-md-html' : 'cm-md-code-line')
+      continue
+    }
+    if (text.trim().length === 0) {
+      alert = null
+      if (view.state.doc.length > 0) addLineClass(line.from, 'cm-md-blank')
       continue
     }
 
@@ -880,13 +891,16 @@ class MathInlineWidget extends WidgetType {
   toDOM(view: EditorView): HTMLElement {
     const wrapper = document.createElement('span')
     wrapper.className = this.display ? 'cm-md-math cm-md-math-display' : 'cm-md-math'
-    const rendered = renderKatex(this.tex, this.display)
-    if (rendered.error) {
-      wrapper.classList.add('cm-md-math-error')
-      wrapper.textContent = this.display ? `\\[${this.tex}\\]` : `\\(${this.tex}\\)`
-    } else {
-      wrapper.innerHTML = rendered.html
-    }
+    wrapper.textContent = this.display ? `\\[${this.tex}\\]` : `\\(${this.tex}\\)`
+    renderKatexDeferred(this.tex, this.display, 'html', (rendered) => {
+      if (rendered.error) {
+        wrapper.classList.add('cm-md-math-error')
+        wrapper.textContent = this.display ? `\\[${this.tex}\\]` : `\\(${this.tex}\\)`
+      } else {
+        wrapper.innerHTML = rendered.html
+      }
+      requestMathMeasure(view)
+    })
     selectOnMouseDown(wrapper, view, this.pos)
     return wrapper
   }

@@ -44,7 +44,12 @@ import { livePreview } from './livePreview'
 import { sourceSyntax } from './sourceSyntax'
 import { clampDragPoint, limitDragStep } from './dragGuard'
 import { editorTheme } from './theme'
-import { findBlockAt, setBlockEdit } from './blocks/blockState'
+import {
+  findBlockAt,
+  INITIAL_BLOCK_RANGE_CHARS,
+  setBlockEdit,
+  setBlockViewport
+} from './blocks/blockState'
 import { focusModeExtension, typewriterModeExtension } from './effects'
 import { markdownAutocomplete } from './autocomplete'
 import { findLinkAt, selectedLink } from './links'
@@ -335,17 +340,22 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
       })
     })
     viewRef.current = view
-    view.focus()
-    void import('@codemirror/language-data')
-      .then(({ languages }) => {
-        if (!view.dom.isConnected || viewRef.current !== view) return
-        view.dispatch({
-          effects: compartments.markdown.reconfigure(
-            markdown({ base: markdownLanguage, codeLanguages: languages })
-          )
-        })
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        if (viewRef.current !== view) return
+        view.focus()
+        void import('@codemirror/language-data')
+          .then(({ languages }) => {
+            if (!view.dom.isConnected || viewRef.current !== view) return
+            view.dispatch({
+              effects: compartments.markdown.reconfigure(
+                markdown({ base: markdownLanguage, codeLanguages: languages })
+              )
+            })
+          })
+          .catch(() => undefined)
       })
-      .catch(() => undefined)
+    })
     propsRef.current.onCursor(1, 1)
 
     return () => {
@@ -364,7 +374,10 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: content },
       selection: { anchor: 0 },
-      effects: compartments.history.reconfigure(history())
+      effects: [
+        compartments.history.reconfigure(history()),
+        setBlockViewport.of({ from: 0, to: Math.min(content.length, INITIAL_BLOCK_RANGE_CHARS) })
+      ]
     })
     view.scrollDOM.scrollTop = 0
     view.focus()

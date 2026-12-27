@@ -16,7 +16,7 @@ import lightCodeCss from 'highlight.js/styles/github.css?inline'
 import darkCodeCss from 'highlight.js/styles/github-dark.css?inline'
 import exportCss from '../styles/export.css?inline'
 import { preparePandocMarkdown } from './pandocMarkdown'
-import { renderKatex } from './mathRender'
+import { renderKatex } from './mathRenderSync'
 
 export interface ExportRenderOptions {
   docPath: string | null

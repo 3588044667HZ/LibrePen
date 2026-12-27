@@ -15,6 +15,7 @@ import {
 import { tags } from '@lezer/highlight'
 import type { HLJSApi } from 'highlight.js'
 import { editBlock } from './blockState'
+import { isFenceClosing, parseFenceOpening, stripFencePrefix } from './fence'
 import { applyIconButton } from './iconButton'
 import type { BlockDescriptor, BlockWidgetFactory } from './types'
 import '../../styles/code-math.css'
@@ -25,6 +26,7 @@ interface CodeParts {
   openingLength: number
   openingLine: string
   closingLine: string
+  prefix: string
 }
 
 function splitLine(line: string): string {
@@ -34,35 +36,44 @@ function splitLine(line: string): string {
 function splitFence(content: string): CodeParts {
   const lines = content.split('\n').map(splitLine)
   const first = lines[0] ?? ''
-  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(first)
-  if (!match) {
+  const parsed = parseFenceOpening(first)
+  if (!parsed) {
     return {
       code: lines.join('\n'),
       language: '',
       openingLength: 0,
       openingLine: '```',
-      closingLine: '```'
+      closingLine: '```',
+      prefix: ''
     }
   }
-  const fence = match[1]
-  const info = (match[2] ?? '').trim().split(/\s+/)[0] ?? ''
+  const fence = parsed.marker
+  const prefix = parsed.prefix
+  const info = parsed.info.split(/\s+/)[0] ?? ''
   const body = lines.slice(1)
   let closingLine = ''
-  const closing = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}\\s*$`)
-  if (body.length > 0 && closing.test(body[body.length - 1])) {
+  if (body.length > 0 && isFenceClosing(body[body.length - 1], prefix, fence)) {
     closingLine = body.pop() ?? ''
   }
   return {
-    code: body.join('\n'),
+    code: body.map((line) => stripFencePrefix(line, prefix)).join('\n'),
     language: info,
     openingLength: first.length,
     openingLine: first,
-    closingLine: closingLine || fence
+    closingLine: closingLine || `${prefix}${fence}`,
+    prefix
   }
 }
 
 function serializeCode(parts: CodeParts, code: string): string {
-  const body = code.replace(/\r\n/g, '\n')
+  const lines = code.replace(/\r\n/g, '\n').split('\n')
+  const body = lines
+    .map((line, index) => {
+      if (!parts.prefix) return line
+      if (line === '' && index === lines.length - 1) return ''
+      return parts.prefix + line
+    })
+    .join('\n')
   return `${parts.openingLine}\n${body}${body.endsWith('\n') ? '' : '\n'}${parts.closingLine}`
 }
 
@@ -181,6 +192,7 @@ class CodeBlockWidget extends WidgetType {
   private editorPanel: HTMLElement | null = null
   private nested: EditorView | null = null
   private outsideHandler: ((event: MouseEvent) => void) | null = null
+  private cleanupSelection: (() => void) | null = null
 
   constructor(
     private readonly descriptor: BlockDescriptor,
@@ -256,7 +268,21 @@ class CodeBlockWidget extends WidgetType {
 
     const body = document.createElement('div')
     body.className = 'cm-code-body'
+    let downX = 0
+    let downY = 0
+    let downButton = -1
+    body.addEventListener('mousedown', (event) => {
+      downX = event.clientX
+      downY = event.clientY
+      downButton = event.button
+    })
     body.addEventListener('click', (event) => {
+      if (event.button !== 0 || downButton !== 0) return
+      if (Math.hypot(event.clientX - downX, event.clientY - downY) > 4) return
+      const selection = window.getSelection()
+      if (selection && !selection.isCollapsed && selection.anchorNode && root.contains(selection.anchorNode)) {
+        return
+      }
       if (!this.editorPanel) this.startInlineEdit(view, { x: event.clientX, y: event.clientY })
     })
 
@@ -279,6 +305,94 @@ class CodeBlockWidget extends WidgetType {
     pre.appendChild(code)
     body.append(gutter, pre)
 
+    let selecting = false
+    let selected = false
+    let selectStartX = 0
+    let selectStartY = 0
+    let anchorNode: Node | null = null
+    let anchorOffset = 0
+
+    const caretAt = (x: number, y: number): Range | null => {
+      const doc = document as Document & {
+        caretRangeFromPoint?: (px: number, py: number) => Range | null
+        caretPositionFromPoint?: (px: number, py: number) => { offsetNode: Node; offset: number } | null
+      }
+      if (doc.caretRangeFromPoint) return doc.caretRangeFromPoint(x, y)
+      const position = doc.caretPositionFromPoint?.(x, y)
+      if (!position) return null
+      const range = document.createRange()
+      range.setStart(position.offsetNode, position.offset)
+      range.collapse(true)
+      return range
+    }
+
+    const isInCode = (node: Node | null): boolean =>
+      Boolean(node && (node === code || code.contains(node)))
+
+    const codeBoundary = (atEnd: boolean): { node: Node; offset: number } | null => {
+      const range = document.createRange()
+      range.selectNodeContents(code)
+      range.collapse(!atEnd)
+      return { node: range.startContainer, offset: range.startOffset }
+    }
+
+    const onSelectMove = (event: MouseEvent): void => {
+      if (!selecting) return
+      if (!selected && Math.hypot(event.clientX - selectStartX, event.clientY - selectStartY) > 3) {
+        selected = true
+      }
+      if (!selected || !anchorNode) return
+      const caret = caretAt(event.clientX, event.clientY)
+      let focusNode: Node | null = null
+      let focusOffset = 0
+      if (caret && isInCode(caret.startContainer)) {
+        focusNode = caret.startContainer
+        focusOffset = caret.startOffset
+      } else {
+        const rect = code.getBoundingClientRect()
+        const boundary = codeBoundary(event.clientY > rect.bottom)
+        if (boundary) {
+          focusNode = boundary.node
+          focusOffset = boundary.offset
+        }
+      }
+      if (!focusNode) return
+      try {
+        window.getSelection()?.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset)
+      } catch {}
+    }
+
+    const stopSelecting = (): void => {
+      if (!selecting) return
+      selecting = false
+      document.removeEventListener('mousemove', onSelectMove, true)
+      document.removeEventListener('mouseup', stopSelecting, true)
+      window.removeEventListener('blur', stopSelecting)
+      if (this.cleanupSelection === stopSelecting) this.cleanupSelection = null
+    }
+
+    pre.addEventListener('mousedown', (event) => {
+      if (event.button !== 0 || event.detail > 1) return
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+      const caret = caretAt(event.clientX, event.clientY)
+      if (!caret || !isInCode(caret.startContainer)) return
+      selecting = true
+      selected = false
+      selectStartX = event.clientX
+      selectStartY = event.clientY
+      anchorNode = caret.startContainer
+      anchorOffset = caret.startOffset
+      try {
+        window.getSelection()?.collapse(anchorNode, anchorOffset)
+      } catch {}
+      document.addEventListener('mousemove', onSelectMove, true)
+      document.addEventListener('mouseup', stopSelecting, true)
+      window.addEventListener('blur', stopSelecting)
+      this.cleanupSelection = stopSelecting
+    })
+
+    this.cleanupSelection = stopSelecting
+
     root.append(toolbar, body)
     this.root = root
     this.body = body
@@ -287,6 +401,11 @@ class CodeBlockWidget extends WidgetType {
 
   ignoreEvent(): boolean {
     return true
+  }
+
+  destroy(): void {
+    this.cleanupSelection?.()
+    this.cleanupSelection = null
   }
 
   get estimatedHeight(): number {
